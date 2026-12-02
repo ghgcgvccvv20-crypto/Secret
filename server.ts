@@ -1,3 +1,4 @@
+import 'dotenv/config';
 import crypto from 'node:crypto';
 import express from 'express';
 import fs from 'node:fs';
@@ -14,6 +15,7 @@ import {
   deleteSessionToken,
   getAllUsers,
   getChatById,
+  getDatabaseDialect,
   getMessageById,
   getUploadedFileRecord,
   getUserByEmail,
@@ -32,6 +34,7 @@ import {
   verifyAuthCode,
   verifyUserPasscode,
 } from './server/db.ts';
+import { isSmtpConfigured, sendVerificationEmail } from './server/mailer.ts';
 import type {
   ChatMessage,
   ChatRoom,
@@ -40,12 +43,26 @@ import type {
   ServerWsEvent,
 } from './src/shared/types.ts';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
+function resolveAppRoot(): string {
+  const baseDir =
+    typeof __dirname !== 'undefined'
+      ? __dirname
+      : typeof import.meta?.url === 'string'
+        ? path.dirname(fileURLToPath(import.meta.url))
+        : process.cwd();
+  if (fs.existsSync(path.join(baseDir, 'package.json'))) {
+    return baseDir;
+  }
+  const parent = path.resolve(baseDir, '..');
+  if (fs.existsSync(path.join(parent, 'package.json'))) {
+    return parent;
+  }
+  return process.cwd();
+}
+
+const APP_ROOT = resolveAppRoot();
 const PORT = Number(process.env.PORT || 3000);
 const SESSION_COOKIE = 'telegra_session';
-
-seedDatabaseIfEmpty();
 
 function parseCookies(header: string | undefined): Record<string, string> {
   const out: Record<string, string> = {};
@@ -154,18 +171,61 @@ interface ClientSession {
   userId: string;
 }
 
+interface QueuedEvent {
+  seq: number;
+  targetUserId?: string;
+  event: ServerWsEvent;
+}
+
+interface PollWaiter {
+  userId: string;
+  res: express.Response;
+  timer: NodeJS.Timeout;
+}
+
 const sessions = new Map<WebSocket, ClientSession>();
+const pollPresence = new Map<string, number>();
 const typingByChat: Record<string, string[]> = {};
+const eventLog: QueuedEvent[] = [];
+const pollWaiters = new Set<PollWaiter>();
+let eventSeq = 0;
 
 function getOnlineUserIds(): string[] {
+  const now = Date.now();
   const ids = new Set<string>(['u_maria']);
   for (const s of sessions.values()) {
     ids.add(s.userId);
   }
+  for (const [uid, lastPing] of pollPresence.entries()) {
+    if (now - lastPing < 45_000) {
+      ids.add(uid);
+    } else {
+      pollPresence.delete(uid);
+    }
+  }
   return Array.from(ids);
 }
 
+function pushToRealtimeLog(event: ServerWsEvent, targetUserId?: string): void {
+  const seq = ++eventSeq;
+  eventLog.push({ seq, targetUserId, event });
+  if (eventLog.length > 500) {
+    eventLog.splice(0, eventLog.length - 500);
+  }
+
+  for (const waiter of Array.from(pollWaiters)) {
+    if (!targetUserId || targetUserId === waiter.userId) {
+      clearTimeout(waiter.timer);
+      pollWaiters.delete(waiter);
+      if (!waiter.res.headersSent) {
+        waiter.res.json({ seq, events: [event] });
+      }
+    }
+  }
+}
+
 function broadcast(event: ServerWsEvent): void {
+  pushToRealtimeLog(event);
   const payload = JSON.stringify(event);
   for (const client of sessions.keys()) {
     if (client.readyState === WebSocket.OPEN) {
@@ -175,6 +235,7 @@ function broadcast(event: ServerWsEvent): void {
 }
 
 function sendToUser(targetUserId: string, event: ServerWsEvent): void {
+  pushToRealtimeLog(event, targetUserId);
   const payload = JSON.stringify(event);
   for (const [client, sess] of sessions.entries()) {
     if (sess.userId === targetUserId && client.readyState === WebSocket.OPEN) {
@@ -200,27 +261,323 @@ function clearTypingForUser(userId: string): void {
   }
 }
 
+async function handleClientEvent(
+  actingUserId: string,
+  event: ClientWsEvent,
+  onIdentify?: (resolvedUserId: string) => void
+): Promise<void> {
+  switch (event.type) {
+    case 'auth:identify': {
+      let targetId = event.userId;
+      if (event.token) {
+        const verified = await getUserBySessionToken(event.token);
+        if (verified) targetId = verified.id;
+      }
+      if (await getUserById(targetId)) {
+        clearTypingForUser(actingUserId);
+        onIdentify?.(targetId);
+        broadcast({ type: 'presence:update', onlineUserIds: getOnlineUserIds() });
+      }
+      break;
+    }
+
+    case 'message:send': {
+      const chat = await getChatById(event.chatId);
+      if (!chat) return;
+      const incoming = event.message;
+      if (await getMessageById(incoming.id)) return;
+
+      const savedMsg: ChatMessage = {
+        ...incoming,
+        senderId: actingUserId,
+        createdAt: incoming.createdAt || Date.now(),
+        reactions: incoming.reactions ?? [],
+        readBy: [actingUserId],
+      };
+      await insertMessage(savedMsg);
+
+      for (const memberId of chat.memberIds) {
+        if (memberId !== actingUserId) {
+          chat.unreadBy[memberId] = (chat.unreadBy[memberId] ?? 0) + 1;
+        }
+      }
+      await updateChat(chat);
+
+      const typing = typingByChat[event.chatId] ?? [];
+      if (typing.includes(actingUserId)) {
+        typingByChat[event.chatId] = typing.filter((id) => id !== actingUserId);
+        broadcast({
+          type: 'typing:update',
+          chatId: event.chatId,
+          userIds: typingByChat[event.chatId],
+        });
+      }
+
+      broadcast({ type: 'message:created', chatId: event.chatId, message: savedMsg });
+      broadcast({ type: 'chat:updated', chat });
+      break;
+    }
+
+    case 'message:edit': {
+      const target = await getMessageById(event.messageId);
+      if (!target || target.senderId !== actingUserId) return;
+      const updated: ChatMessage = {
+        ...target,
+        text: event.text,
+        editedAt: Date.now(),
+      };
+      await updateMessage(updated);
+      broadcast({ type: 'message:updated', chatId: event.chatId, message: updated });
+      break;
+    }
+
+    case 'message:delete': {
+      const target = await getMessageById(event.messageId);
+      if (!target) return;
+      await deleteMessageById(event.messageId);
+      const chat = await getChatById(event.chatId);
+      if (chat && chat.pinnedMessageId === event.messageId) {
+        chat.pinnedMessageId = undefined;
+        await updateChat(chat);
+        broadcast({ type: 'chat:updated', chat });
+      }
+      broadcast({ type: 'message:deleted', chatId: event.chatId, messageId: event.messageId });
+      break;
+    }
+
+    case 'message:react': {
+      const target = await getMessageById(event.messageId);
+      if (!target) return;
+      const updated = toggleReaction(target, event.emoji, actingUserId);
+      await updateMessage(updated);
+      broadcast({ type: 'message:updated', chatId: event.chatId, message: updated });
+      break;
+    }
+
+    case 'poll:vote': {
+      const target = await getMessageById(event.messageId);
+      if (!target || !target.poll) return;
+      const updated = applyPollVote(target, event.optionId, actingUserId);
+      await updateMessage(updated);
+      broadcast({ type: 'message:updated', chatId: event.chatId, message: updated });
+      break;
+    }
+
+    case 'chat:read': {
+      const chat = await getChatById(event.chatId);
+      if (!chat) return;
+      if ((chat.unreadBy[actingUserId] ?? 0) > 0) {
+        chat.unreadBy[actingUserId] = 0;
+        await updateChat(chat);
+        broadcast({ type: 'chat:updated', chat });
+      }
+
+      const snap = await buildSnapshot(getOnlineUserIds(), typingByChat);
+      const list = snap.messages[event.chatId] ?? [];
+      for (const m of list) {
+        if (!m.readBy.includes(actingUserId)) {
+          const updatedMsg = { ...m, readBy: [...m.readBy, actingUserId] };
+          await updateMessage(updatedMsg);
+          broadcast({ type: 'message:updated', chatId: event.chatId, message: updatedMsg });
+        }
+      }
+      break;
+    }
+
+    case 'chat:typing': {
+      const current = typingByChat[event.chatId] ?? [];
+      const next = event.isTyping
+        ? current.includes(actingUserId)
+          ? current
+          : [...current, actingUserId]
+        : current.filter((id) => id !== actingUserId);
+      typingByChat[event.chatId] = next;
+      broadcast({ type: 'typing:update', chatId: event.chatId, userIds: next });
+      break;
+    }
+
+    case 'chat:pin_message': {
+      const chat = await getChatById(event.chatId);
+      if (!chat) return;
+      chat.pinnedMessageId = event.messageId;
+      await updateChat(chat);
+      broadcast({ type: 'chat:updated', chat });
+      break;
+    }
+
+    case 'chat:toggle_pin': {
+      const chat = await getChatById(event.chatId);
+      if (!chat) return;
+      const isPinned = chat.pinnedBy.includes(actingUserId);
+      chat.pinnedBy = isPinned
+        ? chat.pinnedBy.filter((id) => id !== actingUserId)
+        : [...chat.pinnedBy, actingUserId];
+      await updateChat(chat);
+      broadcast({ type: 'chat:updated', chat });
+      break;
+    }
+
+    case 'chat:toggle_mute': {
+      const chat = await getChatById(event.chatId);
+      if (!chat) return;
+      const isMuted = chat.mutedBy.includes(actingUserId);
+      chat.mutedBy = isMuted
+        ? chat.mutedBy.filter((id) => id !== actingUserId)
+        : [...chat.mutedBy, actingUserId];
+      await updateChat(chat);
+      broadcast({ type: 'chat:updated', chat });
+      break;
+    }
+
+    case 'chat:create': {
+      if (await getChatById(event.chat.id)) return;
+      const newChat: ChatRoom = {
+        ...event.chat,
+        memberIds: event.chat.memberIds.includes(actingUserId)
+          ? event.chat.memberIds
+          : [actingUserId, ...event.chat.memberIds],
+      };
+      await saveNewChat(newChat);
+      broadcast({ type: 'chat:created', chat: newChat });
+      break;
+    }
+
+    case 'profile:update': {
+      const updated = await saveUserProfile(actingUserId, {
+        name: event.name,
+        bio: event.bio,
+        username: event.username,
+        avatarUrl: event.avatarUrl,
+        publicKeyJwk: event.publicKeyJwk,
+      });
+      if (updated) {
+        broadcast({ type: 'user:updated', user: updated });
+      }
+      break;
+    }
+
+    case 'call:invite':
+    case 'call:accept':
+    case 'call:reject':
+    case 'call:offer':
+    case 'call:answer':
+    case 'call:ice':
+    case 'call:end':
+    case 'call:media-state': {
+      const forwarded = {
+        type: event.type,
+        payload: {
+          ...event.payload,
+          fromUserId: actingUserId,
+        },
+      } as ServerWsEvent;
+      sendToUser(event.payload.toUserId, forwarded);
+      break;
+    }
+  }
+}
+
 async function startServer(): Promise<void> {
+  await seedDatabaseIfEmpty();
+  const dialect = await getDatabaseDialect();
+
   const app = express();
   app.set('trust proxy', true);
   app.use(express.json({ limit: '30mb' }));
 
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, onlineUsers: getOnlineUserIds().length });
+    res.json({
+      ok: true,
+      db: dialect,
+      smtpConfigured: isSmtpConfigured(),
+      onlineUsers: getOnlineUserIds().length,
+    });
   });
 
-  app.get('/api/snapshot', (_req, res) => {
-    res.json(buildSnapshot(getOnlineUserIds(), typingByChat));
+  app.get('/api/snapshot', async (_req, res) => {
+    const snap = await buildSnapshot(getOnlineUserIds(), typingByChat);
+    res.json({ ...snap, realtimeSeq: eventSeq });
+  });
+
+  // HTTP Long Polling endpoint for Sprinthost Phusion Passenger (where ws:// is disabled)
+  app.get('/api/realtime/poll', async (req, res) => {
+    const since = Number(req.query.since || 0);
+    const token = getRequestToken(req);
+    const sessionUser = token ? await getUserBySessionToken(token) : undefined;
+    const requestedUid =
+      typeof req.query.userId === 'string' ? req.query.userId : 'u_alexey';
+    const userId = sessionUser?.id ?? requestedUid;
+
+    if (await getUserById(userId)) {
+      const wasOnline = pollPresence.has(userId);
+      pollPresence.set(userId, Date.now());
+      if (!wasOnline) {
+        broadcast({ type: 'presence:update', onlineUserIds: getOnlineUserIds() });
+      }
+    }
+
+    const pending = eventLog.filter(
+      (item) =>
+        item.seq > since &&
+        (!item.targetUserId || item.targetUserId === userId)
+    );
+    if (pending.length > 0) {
+      res.json({
+        seq: pending[pending.length - 1].seq,
+        events: pending.map((i) => i.event),
+      });
+      return;
+    }
+
+    const timer = setTimeout(() => {
+      pollWaiters.delete(waiter);
+      if (!res.headersSent) {
+        res.json({ seq: eventSeq, events: [] });
+      }
+    }, 20_000);
+
+    const waiter: PollWaiter = { userId, res, timer };
+    pollWaiters.add(waiter);
+    req.on('close', () => {
+      clearTimeout(timer);
+      pollWaiters.delete(waiter);
+    });
+  });
+
+  // HTTP Realtime Event submission (companion to Long Polling for Sprinthost Passenger)
+  app.post('/api/realtime/event', async (req, res) => {
+    if (!verifyMutationOrigin(req)) {
+      res.status(403).json({ error: 'Недопустимый источник запроса' });
+      return;
+    }
+    const token = getRequestToken(req);
+    const sessionUser = token ? await getUserBySessionToken(token) : undefined;
+    const requestedUid =
+      typeof req.body?.userId === 'string' ? req.body.userId : 'u_alexey';
+    const actingUserId = sessionUser?.id ?? requestedUid;
+    const event = req.body?.event as ClientWsEvent | undefined;
+    if (!event || typeof event.type !== 'string') {
+      res.status(400).json({ error: 'Некорректное событие' });
+      return;
+    }
+    if (!(await getUserById(actingUserId))) {
+      res.status(401).json({ error: 'Пользователь не найден' });
+      return;
+    }
+
+    pollPresence.set(actingUserId, Date.now());
+    await handleClientEvent(actingUserId, event);
+    res.json({ ok: true, seq: eventSeq });
   });
 
   // Check current session
-  app.get('/api/auth/session', (req, res) => {
+  app.get('/api/auth/session', async (req, res) => {
     const token = getRequestToken(req);
     if (!token) {
       res.json({ authenticated: false, user: null });
       return;
     }
-    const user = getUserBySessionToken(token);
+    const user = await getUserBySessionToken(token);
     if (!user) {
       res.json({ authenticated: false, user: null });
       return;
@@ -228,8 +585,8 @@ async function startServer(): Promise<void> {
     res.json({ authenticated: true, user });
   });
 
-  // Step 1: Request 6-digit email verification code
-  app.post('/api/auth/request-code', (req, res) => {
+  // Step 1: Request 6-digit email verification code (real SMTP via nodemailer when configured)
+  app.post('/api/auth/request-code', async (req, res) => {
     if (!verifyMutationOrigin(req)) {
       res.status(403).json({ error: 'Недопустимый источник запроса' });
       return;
@@ -242,22 +599,33 @@ async function startServer(): Promise<void> {
     }
 
     const code = String(crypto.randomInt(100000, 999999));
-    storeAuthCode(email, code);
+    await storeAuthCode(email, code);
 
-    const existing = getUserByEmail(email);
-    const hasSmtp = Boolean(process.env.SMTP_HOST && process.env.SMTP_USER);
+    const existing = await getUserByEmail(email);
+    const hasSmtp = isSmtpConfigured();
+
+    if (hasSmtp) {
+      try {
+        await sendVerificationEmail(email, code);
+      } catch (err) {
+        console.error('SMTP email send failed:', err);
+        res.status(502).json({
+          error: 'Не удалось отправить письмо через SMTP-сервер хостинга.',
+        });
+        return;
+      }
+    }
 
     res.json({
       ok: true,
       isNewUser: !existing,
       smtpConfigured: hasSmtp,
-      // Only return preview code when external SMTP is not configured yet
       previewCode: hasSmtp ? undefined : code,
     });
   });
 
-  // Step 2: Verify email code and create/login user in SQLite DB
-  app.post('/api/auth/verify-code', (req, res) => {
+  // Step 2: Verify email code and create/login user in MySQL/SQLite DB
+  app.post('/api/auth/verify-code', async (req, res) => {
     if (!verifyMutationOrigin(req)) {
       res.status(403).json({ error: 'Недопустимый источник запроса' });
       return;
@@ -273,20 +641,20 @@ async function startServer(): Promise<void> {
       return;
     }
 
-    const verification = verifyAuthCode(email, code);
+    const verification = await verifyAuthCode(email, code);
     if (!verification.ok) {
       res.status(400).json({ error: verification.error ?? 'Неверный код' });
       return;
     }
 
-    let user = getUserByEmail(email);
+    let user = await getUserByEmail(email);
     let isNew = false;
     if (!user) {
       if (name.length < 2) {
         res.status(400).json({ error: 'Введите ваше имя (минимум 2 символа)' });
         return;
       }
-      user = createEmailUser({
+      user = await createEmailUser({
         email,
         name,
         username: username || email.split('@')[0],
@@ -294,24 +662,24 @@ async function startServer(): Promise<void> {
       });
       isNew = true;
       broadcast({ type: 'user:created', user });
-      // Broadcast updated public chats (new member added)
-      for (const c of buildSnapshot(getOnlineUserIds(), typingByChat).chats) {
+      const snap = await buildSnapshot(getOnlineUserIds(), typingByChat);
+      for (const c of snap.chats) {
         broadcast({ type: 'chat:updated', chat: c });
       }
     }
 
-    const token = createSessionForUser(user.id);
+    const token = await createSessionForUser(user.id);
     setSessionCookie(res, req, token);
     res.json({ ok: true, isNew, user, token });
   });
 
-  app.post('/api/auth/logout', (req, res) => {
+  app.post('/api/auth/logout', async (req, res) => {
     if (!verifyMutationOrigin(req)) {
       res.status(403).json({ error: 'Недопустимый источник запроса' });
       return;
     }
     const token = getRequestToken(req);
-    if (token) deleteSessionToken(token);
+    if (token) await deleteSessionToken(token);
     res.setHeader(
       'Set-Cookie',
       `${SESSION_COOKIE}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=None; Partitioned`
@@ -319,24 +687,24 @@ async function startServer(): Promise<void> {
     res.json({ ok: true });
   });
 
-  // Search users in SQLite database by @username or name
-  app.get('/api/users/search', (req, res) => {
+  // Search users in database by @username or name
+  app.get('/api/users/search', async (req, res) => {
     const q = typeof req.query.q === 'string' ? req.query.q : '';
-    const results = searchUsersInDb(q);
+    const results = await searchUsersInDb(q);
     res.json({ users: results });
   });
 
   // Privacy & Passcode update
-  app.put('/api/privacy', (req, res) => {
+  app.put('/api/privacy', async (req, res) => {
     if (!verifyMutationOrigin(req)) {
       res.status(403).json({ error: 'Недопустимый источник запроса' });
       return;
     }
     const token = getRequestToken(req);
-    const sessionUser = token ? getUserBySessionToken(token) : undefined;
+    const sessionUser = token ? await getUserBySessionToken(token) : undefined;
     const requestedUserId = typeof req.body?.userId === 'string' ? req.body.userId : undefined;
     const targetUserId = sessionUser?.id ?? requestedUserId;
-    if (!targetUserId || !getUserById(targetUserId)) {
+    if (!targetUserId || !(await getUserById(targetUserId))) {
       res.status(401).json({ error: 'Пользователь не найден' });
       return;
     }
@@ -354,17 +722,17 @@ async function startServer(): Promise<void> {
           ? null
           : undefined;
 
-    const updated = saveUserPrivacy(targetUserId, privacy, newPasscode);
+    const updated = await saveUserPrivacy(targetUserId, privacy, newPasscode);
     if (updated) {
       broadcast({ type: 'user:updated', user: updated });
     }
     res.json({ ok: true, user: updated });
   });
 
-  app.post('/api/privacy/verify-passcode', (req, res) => {
+  app.post('/api/privacy/verify-passcode', async (req, res) => {
     const userId = typeof req.body?.userId === 'string' ? req.body.userId : '';
     const passcode = typeof req.body?.passcode === 'string' ? req.body.passcode : '';
-    const valid = verifyUserPasscode(userId, passcode);
+    const valid = await verifyUserPasscode(userId, passcode);
     if (!valid) {
       res.status(403).json({ ok: false, error: 'Неверный код-пароль' });
       return;
@@ -372,8 +740,8 @@ async function startServer(): Promise<void> {
     res.json({ ok: true });
   });
 
-  // Upload files & avatars to server disk + SQLite metadata
-  app.post('/api/upload', (req, res) => {
+  // Upload files & avatars to server disk + database metadata
+  app.post('/api/upload', async (req, res) => {
     if (!verifyMutationOrigin(req)) {
       res.status(403).json({ error: 'Недопустимый источник запроса' });
       return;
@@ -408,7 +776,7 @@ async function startServer(): Promise<void> {
     }
 
     fs.writeFileSync(resolvedPath, buffer);
-    saveUploadedFileRecord({
+    await saveUploadedFileRecord({
       id,
       uploaderId,
       originalName: path.basename(name),
@@ -427,9 +795,9 @@ async function startServer(): Promise<void> {
   });
 
   // Serve uploaded files safely with path confinement
-  app.get('/api/files/:id', (req, res) => {
+  app.get('/api/files/:id', async (req, res) => {
     const id = req.params.id.replace(/[^a-zA-Z0-9_-]/g, '');
-    const record = getUploadedFileRecord(id);
+    const record = await getUploadedFileRecord(id);
     if (!record) {
       res.status(404).json({ error: 'Файл не найден' });
       return;
@@ -465,233 +833,24 @@ async function startServer(): Promise<void> {
   const server = http.createServer(app);
   const wss = new WebSocketServer({ server, path: '/ws' });
 
-  wss.on('connection', (ws) => {
+  wss.on('connection', async (ws) => {
     sessions.set(ws, { ws, userId: 'u_alexey' });
 
+    const snap = await buildSnapshot(getOnlineUserIds(), typingByChat);
     sendToClient(ws, {
       type: 'state:init',
-      snapshot: buildSnapshot(getOnlineUserIds(), typingByChat),
+      snapshot: snap,
     });
     broadcast({ type: 'presence:update', onlineUserIds: getOnlineUserIds() });
 
-    ws.on('message', (raw) => {
+    ws.on('message', async (raw) => {
       try {
         const event = JSON.parse(raw.toString()) as ClientWsEvent;
         const session = sessions.get(ws);
         if (!session) return;
-
-        switch (event.type) {
-          case 'auth:identify': {
-            let targetId = event.userId;
-            if (event.token) {
-              const verified = getUserBySessionToken(event.token);
-              if (verified) targetId = verified.id;
-            }
-            if (getUserById(targetId)) {
-              clearTypingForUser(session.userId);
-              session.userId = targetId;
-              broadcast({ type: 'presence:update', onlineUserIds: getOnlineUserIds() });
-            }
-            break;
-          }
-
-          case 'message:send': {
-            const chat = getChatById(event.chatId);
-            if (!chat) return;
-            const incoming = event.message;
-            if (getMessageById(incoming.id)) return;
-
-            const savedMsg: ChatMessage = {
-              ...incoming,
-              senderId: session.userId,
-              createdAt: incoming.createdAt || Date.now(),
-              reactions: incoming.reactions ?? [],
-              readBy: [session.userId],
-            };
-            insertMessage(savedMsg);
-
-            for (const memberId of chat.memberIds) {
-              if (memberId !== session.userId) {
-                chat.unreadBy[memberId] = (chat.unreadBy[memberId] ?? 0) + 1;
-              }
-            }
-            updateChat(chat);
-
-            const typing = typingByChat[event.chatId] ?? [];
-            if (typing.includes(session.userId)) {
-              typingByChat[event.chatId] = typing.filter((id) => id !== session.userId);
-              broadcast({
-                type: 'typing:update',
-                chatId: event.chatId,
-                userIds: typingByChat[event.chatId],
-              });
-            }
-
-            broadcast({ type: 'message:created', chatId: event.chatId, message: savedMsg });
-            broadcast({ type: 'chat:updated', chat });
-            break;
-          }
-
-          case 'message:edit': {
-            const target = getMessageById(event.messageId);
-            if (!target || target.senderId !== session.userId) return;
-            const updated: ChatMessage = {
-              ...target,
-              text: event.text,
-              editedAt: Date.now(),
-            };
-            updateMessage(updated);
-            broadcast({ type: 'message:updated', chatId: event.chatId, message: updated });
-            break;
-          }
-
-          case 'message:delete': {
-            const target = getMessageById(event.messageId);
-            if (!target) return;
-            deleteMessageById(event.messageId);
-            const chat = getChatById(event.chatId);
-            if (chat && chat.pinnedMessageId === event.messageId) {
-              chat.pinnedMessageId = undefined;
-              updateChat(chat);
-              broadcast({ type: 'chat:updated', chat });
-            }
-            broadcast({ type: 'message:deleted', chatId: event.chatId, messageId: event.messageId });
-            break;
-          }
-
-          case 'message:react': {
-            const target = getMessageById(event.messageId);
-            if (!target) return;
-            const updated = toggleReaction(target, event.emoji, session.userId);
-            updateMessage(updated);
-            broadcast({ type: 'message:updated', chatId: event.chatId, message: updated });
-            break;
-          }
-
-          case 'poll:vote': {
-            const target = getMessageById(event.messageId);
-            if (!target || !target.poll) return;
-            const updated = applyPollVote(target, event.optionId, session.userId);
-            updateMessage(updated);
-            broadcast({ type: 'message:updated', chatId: event.chatId, message: updated });
-            break;
-          }
-
-          case 'chat:read': {
-            const chat = getChatById(event.chatId);
-            if (!chat) return;
-            let chatChanged = false;
-            if ((chat.unreadBy[session.userId] ?? 0) > 0) {
-              chat.unreadBy[session.userId] = 0;
-              chatChanged = true;
-              updateChat(chat);
-              broadcast({ type: 'chat:updated', chat });
-            }
-
-            const snap = buildSnapshot(getOnlineUserIds(), typingByChat);
-            const list = snap.messages[event.chatId] ?? [];
-            for (const m of list) {
-              if (!m.readBy.includes(session.userId)) {
-                const updatedMsg = { ...m, readBy: [...m.readBy, session.userId] };
-                updateMessage(updatedMsg);
-                broadcast({ type: 'message:updated', chatId: event.chatId, message: updatedMsg });
-              }
-            }
-            break;
-          }
-
-          case 'chat:typing': {
-            const current = typingByChat[event.chatId] ?? [];
-            const next = event.isTyping
-              ? current.includes(session.userId)
-                ? current
-                : [...current, session.userId]
-              : current.filter((id) => id !== session.userId);
-            typingByChat[event.chatId] = next;
-            broadcast({ type: 'typing:update', chatId: event.chatId, userIds: next });
-            break;
-          }
-
-          case 'chat:pin_message': {
-            const chat = getChatById(event.chatId);
-            if (!chat) return;
-            chat.pinnedMessageId = event.messageId;
-            updateChat(chat);
-            broadcast({ type: 'chat:updated', chat });
-            break;
-          }
-
-          case 'chat:toggle_pin': {
-            const chat = getChatById(event.chatId);
-            if (!chat) return;
-            const isPinned = chat.pinnedBy.includes(session.userId);
-            chat.pinnedBy = isPinned
-              ? chat.pinnedBy.filter((id) => id !== session.userId)
-              : [...chat.pinnedBy, session.userId];
-            updateChat(chat);
-            broadcast({ type: 'chat:updated', chat });
-            break;
-          }
-
-          case 'chat:toggle_mute': {
-            const chat = getChatById(event.chatId);
-            if (!chat) return;
-            const isMuted = chat.mutedBy.includes(session.userId);
-            chat.mutedBy = isMuted
-              ? chat.mutedBy.filter((id) => id !== session.userId)
-              : [...chat.mutedBy, session.userId];
-            updateChat(chat);
-            broadcast({ type: 'chat:updated', chat });
-            break;
-          }
-
-          case 'chat:create': {
-            if (getChatById(event.chat.id)) return;
-            const newChat: ChatRoom = {
-              ...event.chat,
-              memberIds: event.chat.memberIds.includes(session.userId)
-                ? event.chat.memberIds
-                : [session.userId, ...event.chat.memberIds],
-            };
-            saveNewChat(newChat);
-            broadcast({ type: 'chat:created', chat: newChat });
-            break;
-          }
-
-          case 'profile:update': {
-            const updated = saveUserProfile(session.userId, {
-              name: event.name,
-              bio: event.bio,
-              username: event.username,
-              avatarUrl: event.avatarUrl,
-              publicKeyJwk: event.publicKeyJwk,
-            });
-            if (updated) {
-              broadcast({ type: 'user:updated', user: updated });
-            }
-            break;
-          }
-
-          // WebRTC Signaling Events (WhatsApp/Zoom calls & screen sharing)
-          case 'call:invite':
-          case 'call:accept':
-          case 'call:reject':
-          case 'call:offer':
-          case 'call:answer':
-          case 'call:ice':
-          case 'call:end':
-          case 'call:media-state': {
-            const forwarded = {
-              type: event.type,
-              payload: {
-                ...event.payload,
-                fromUserId: session.userId,
-              },
-            } as ServerWsEvent;
-            sendToUser(event.payload.toUserId, forwarded);
-            break;
-          }
-        }
+        await handleClientEvent(session.userId, event, (resolvedId) => {
+          session.userId = resolvedId;
+        });
       } catch (err) {
         console.error('Invalid WS message:', err);
       }
@@ -707,7 +866,9 @@ async function startServer(): Promise<void> {
     });
   });
 
-  if (process.env.NODE_ENV !== 'production') {
+  // In production (or bundled Passenger app.cjs), always serve compiled dist/
+  const isBundledCjs = typeof __dirname !== 'undefined';
+  if (process.env.NODE_ENV !== 'production' && !isBundledCjs) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
@@ -715,17 +876,26 @@ async function startServer(): Promise<void> {
     });
     app.use(vite.middlewares);
   } else {
-    const distDir = path.join(__dirname, 'dist');
+    const distDir = path.join(APP_ROOT, 'dist');
     app.use(express.static(distDir));
     app.get('*', (_req, res) => {
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }
 
-  server.listen(PORT, '0.0.0.0', () => {
-    console.log(`Telegra server listening on http://localhost:${PORT}`);
-    console.log(`Loaded ${getAllUsers().length} users from SQLite database`);
-  });
+  const usersCount = (await getAllUsers()).length;
+  const onListen = () => {
+    console.log(
+      `Telegra server listening on port ${PORT} (db=${dialect}, smtp=${isSmtpConfigured()})`
+    );
+    console.log(`Loaded ${usersCount} users from database`);
+  };
+
+  if (process.env.PASSENGER_APP_ENV) {
+    server.listen(PORT, onListen);
+  } else {
+    server.listen(PORT, '0.0.0.0', onListen);
+  }
 }
 
 startServer().catch((err) => {

@@ -1,0 +1,3 @@
+PassengerEnabled on
+PassengerStartupFile app.cjs
+PassengerStickySessions on

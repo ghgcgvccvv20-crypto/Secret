@@ -30,7 +30,11 @@ export function useMessengerSocket({
   const [authToken, setAuthToken] = useState<string | undefined>(undefined);
   const [connected, setConnected] = useState<boolean>(false);
   const [loading, setLoading] = useState<boolean>(true);
+
   const wsRef = useRef<WebSocket | null>(null);
+  const pollingActiveRef = useRef<boolean>(false);
+  const pollAbortRef = useRef<AbortController | null>(null);
+  const pollSeqRef = useRef<number>(0);
   const reconnectTimerRef = useRef<number | null>(null);
   const currentUserIdRef = useRef<string>(initialUserId);
   const authTokenRef = useRef<string | undefined>(undefined);
@@ -57,7 +61,24 @@ export function useMessengerSocket({
     const ws = wsRef.current;
     if (ws && ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify(event));
+      return;
     }
+
+    // Fallback transport for Sprinthost Phusion Passenger (HTTP POST)
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+    };
+    if (authTokenRef.current) {
+      headers.Authorization = `Bearer ${authTokenRef.current}`;
+    }
+    fetch('/api/realtime/event', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        userId: currentUserIdRef.current,
+        event,
+      }),
+    }).catch(() => {});
   }, []);
 
   const applyServerEvent = useCallback((event: ServerWsEvent) => {
@@ -93,7 +114,6 @@ export function useMessengerSocket({
           const existing = prev.messages[event.chatId] ?? [];
           const nextList = upsertMessageIdempotent(existing, event.message);
 
-          // Trigger real Push Notification if enabled and from someone else
           if (
             pushEnabledRef.current &&
             event.message.senderId !== currentUserIdRef.current
@@ -244,10 +264,10 @@ export function useMessengerSocket({
 
   useEffect(() => {
     let cancelled = false;
+    const params = new URLSearchParams(window.location.search);
+    const forcePoll = params.get('transport') === 'poll';
 
-    // Check existing cookie session first (unless ?user= explicitly specified for multi-tab test)
-    const hasUrlUser = new URLSearchParams(window.location.search).has('user');
-    if (!hasUrlUser) {
+    if (!params.has('user')) {
       fetch('/api/auth/session')
         .then((res) => res.json())
         .then((data: { authenticated: boolean; user: UserProfile | null }) => {
@@ -262,21 +282,68 @@ export function useMessengerSocket({
 
     fetch('/api/snapshot')
       .then((res) => res.json())
-      .then((data: MessengerSnapshot) => {
+      .then((data: MessengerSnapshot & { realtimeSeq?: number }) => {
         if (!cancelled) {
+          if (typeof data.realtimeSeq === 'number') {
+            pollSeqRef.current = data.realtimeSeq;
+          }
           setSnapshot((prev) => prev ?? data);
           setLoading(false);
         }
       })
       .catch(() => {});
 
-    function connect() {
-      if (cancelled) return;
+    async function startHttpPolling() {
+      if (cancelled || pollingActiveRef.current) return;
+      pollingActiveRef.current = true;
+      setConnected(true);
+
+      while (!cancelled && pollingActiveRef.current) {
+        const controller = new AbortController();
+        pollAbortRef.current = controller;
+        try {
+          const headers: Record<string, string> = {};
+          if (authTokenRef.current) {
+            headers.Authorization = `Bearer ${authTokenRef.current}`;
+          }
+          const url = `/api/realtime/poll?since=${pollSeqRef.current}&userId=${encodeURIComponent(
+            currentUserIdRef.current
+          )}`;
+          const res = await fetch(url, { headers, signal: controller.signal });
+          if (!res.ok) {
+            await new Promise((r) => setTimeout(r, 1500));
+            continue;
+          }
+          const data = (await res.json()) as {
+            seq?: number;
+            events?: ServerWsEvent[];
+          };
+          if (typeof data.seq === 'number') {
+            pollSeqRef.current = data.seq;
+          }
+          for (const ev of data.events ?? []) {
+            applyServerEvent(ev);
+          }
+        } catch {
+          if (!cancelled) {
+            await new Promise((r) => setTimeout(r, 1500));
+          }
+        }
+      }
+    }
+
+    function connectWs() {
+      if (cancelled || forcePoll) {
+        if (forcePoll) void startHttpPolling();
+        return;
+      }
       const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       const ws = new WebSocket(`${proto}//${window.location.host}/ws`);
       wsRef.current = ws;
+      let didOpen = false;
 
       ws.onopen = () => {
+        didOpen = true;
         setConnected(true);
         ws.send(
           JSON.stringify({
@@ -297,18 +364,24 @@ export function useMessengerSocket({
       };
 
       ws.onclose = () => {
-        setConnected(false);
         wsRef.current = null;
-        if (!cancelled) {
-          reconnectTimerRef.current = window.setTimeout(connect, 1500);
+        if (cancelled) return;
+        if (!didOpen) {
+          // WebSocket rejected (e.g. Sprinthost Phusion Passenger) -> fallback to HTTP Long Polling
+          void startHttpPolling();
+        } else {
+          setConnected(false);
+          reconnectTimerRef.current = window.setTimeout(connectWs, 1500);
         }
       };
     }
 
-    connect();
+    connectWs();
 
     return () => {
       cancelled = true;
+      pollingActiveRef.current = false;
+      pollAbortRef.current?.abort();
       if (reconnectTimerRef.current !== null) {
         clearTimeout(reconnectTimerRef.current);
       }
@@ -375,7 +448,6 @@ export function useMessengerSocket({
         };
       });
       switchUser(user.id, token);
-      // Refresh full snapshot so newly created Saved Messages & rooms appear immediately
       fetch('/api/snapshot')
         .then((r) => r.json())
         .then((data: MessengerSnapshot) => setSnapshot(data))
