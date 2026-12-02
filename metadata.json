@@ -1,0 +1,6 @@
+{
+  "name": "Телегра — Веб-мессенджер",
+  "description": "Быстрый веб-мессенджер в стиле Telegram с чатами, группами, каналами и обменом сообщениями в реальном времени.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
