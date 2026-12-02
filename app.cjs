@@ -385,7 +385,12 @@ async function createDriver() {
   const mysqlUser = process.env.MYSQL_USER?.trim();
   if (mysqlDb && mysqlUser) {
     const socketFromEnv = process.env.MYSQL_SOCKET?.trim();
-    const socketPath = socketFromEnv || (import_node_fs.default.existsSync("/tmp/mysql.sock") ? "/tmp/mysql.sock" : void 0);
+    const socketCandidates = [
+      ...socketFromEnv ? [socketFromEnv] : [],
+      "/tmp/mysql.sock",
+      "/var/run/mysqld/mysqld.sock"
+    ];
+    const socketPath = socketCandidates.find((p) => import_node_fs.default.existsSync(p));
     const pool = import_promise.default.createPool({
       host: process.env.MYSQL_HOST?.trim() || "localhost",
       port: Number(process.env.MYSQL_PORT || 3306),
