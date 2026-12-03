@@ -27,7 +27,15 @@ function emit_event(array $event,?string $target=null): void {
     $s=db()->prepare('INSERT INTO realtime_events(target_user_id,event_json,created_at) VALUES(?,?,?)');
     $s->execute([$target,json_out($event),now_ms()]);
 }
-function touch_presence(string $uid): void {\n    $s=db()->prepare('SELECT last_ping FROM user_presence WHERE user_id=?');$s->execute([$uid]);$old=$s->fetchColumn();\n    db()->prepare('INSERT INTO user_presence(user_id,last_ping) VALUES(?,?) ON DUPLICATE KEY UPDATE last_ping=VALUES(last_ping)')->execute([$uid,now_ms()]);\n    if(!$old || (int)$old < now_ms()-45000) emit_event(['type'=>'presence:update','onlineUserIds'=>online_ids()]);\n}\nfunction online_ids(): array {
+function touch_presence(string $uid): void {
+    $expired=db()->prepare('DELETE FROM user_presence WHERE last_ping < ?');
+    $expired->execute([now_ms()-45000]);
+    $removed=$expired->rowCount();
+    $s=db()->prepare('SELECT last_ping FROM user_presence WHERE user_id=?');$s->execute([$uid]);$old=$s->fetchColumn();
+    db()->prepare('INSERT INTO user_presence(user_id,last_ping) VALUES(?,?) ON DUPLICATE KEY UPDATE last_ping=VALUES(last_ping)')->execute([$uid,now_ms()]);
+    if($removed>0 || !$old) emit_event(['type'=>'presence:update','onlineUserIds'=>online_ids()]);
+}
+function online_ids(): array {
     $cut=now_ms()-45000; $s=db()->prepare('SELECT user_id FROM user_presence WHERE last_ping>=?');$s->execute([$cut]);
     return array_values(array_unique(array_merge(['u_maria'],array_column($s->fetchAll(),'user_id'))));
 }
