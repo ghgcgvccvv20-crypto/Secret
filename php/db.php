@@ -53,6 +53,7 @@ function save_message(array $m): void {
 }
 function now_ms(): int { return (int) floor(microtime(true)*1000); }
 function snapshot(array $online=[], array $typing=[]): array {
+    if (!$typing) { foreach (db()->query('SELECT chat_id,user_id FROM typing_state WHERE updated_at >= '.(now_ms()-15000))->fetchAll() as $t) $typing[$t['chat_id']][]=$t['user_id']; }
     $users=array_map('user_row',db()->query('SELECT * FROM users ORDER BY created_at')->fetchAll());
     $chats=array_map('chat_row',db()->query('SELECT * FROM chats ORDER BY created_at DESC')->fetchAll());
     $messages=[]; foreach(db()->query('SELECT * FROM messages ORDER BY created_at ASC')->fetchAll() as $r){$m=message_row($r);$messages[$m['chatId']][]=$m;}
