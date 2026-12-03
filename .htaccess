@@ -7,13 +7,20 @@ RewriteRule ^php/(?!api\.php$) - [F,L]
 RewriteRule ^storage(?:/|$) - [F,L]
 RewriteRule ^vendor(?:/|$) - [F,L]
 
-# Serve built Vite assets and real files directly.
+# Force the built React entry point, not the Vite development HTML.
+RewriteRule ^index\.html$ index.php [QSA,L]
+
+# Serve real project files (including source images used by existing URLs).
 RewriteCond %{REQUEST_FILENAME} -f [OR]
 RewriteCond %{REQUEST_FILENAME} -d
 RewriteRule ^ - [L]
 
 # PHP handles the complete /api/* contract.
 RewriteRule ^api(?:/.*)?$ php/api.php [QSA,L]
+
+# Vite puts compiled JS/CSS and public assets under dist/.
+RewriteCond %{DOCUMENT_ROOT}/dist%{REQUEST_URI} -f
+RewriteRule ^(.+)$ dist/$1 [L]
 
 # React client-side routes.
 RewriteRule ^ index.php [QSA,L]
