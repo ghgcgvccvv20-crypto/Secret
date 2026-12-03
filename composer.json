@@ -1,0 +1,16 @@
+{
+  "name": "telegra/php-backend",
+  "description": "PHP and MySQL backend for Telegra messenger",
+  "type": "project",
+  "require": {
+    "php": ">=8.1",
+    "ext-pdo": "*",
+    "ext-pdo_mysql": "*",
+    "phpmailer/phpmailer": "^6.10",
+    "ext-mbstring": "*"
+  },
+  "config": {
+    "optimize-autoloader": true,
+    "sort-packages": true
+  }
+}

@@ -1,3 +1,25 @@
-PassengerEnabled on
-PassengerStartupFile app.cjs
-PassengerStickySessions on
+DirectoryIndex index.php
+RewriteEngine On
+RewriteBase /
+
+# Keep private application files and uploads inaccessible from the web.
+RewriteRule ^php/(?!api\.php$) - [F,L]
+RewriteRule ^storage(?:/|$) - [F,L]
+RewriteRule ^vendor(?:/|$) - [F,L]
+
+# Always serve the PHP entry point instead of Vite's development HTML.
+RewriteRule ^index\.html$ index.php [QSA,L]
+
+# Serve real files (CSS, JS, images, fonts) without rewriting.
+RewriteCond %{REQUEST_FILENAME} -f
+RewriteRule ^ - [L]
+
+# API requests are handled by the PHP backend.
+RewriteRule ^api(?:/.*)?$ php/api.php [QSA,L]
+
+# Vite build output is stored in dist/.
+RewriteCond %{DOCUMENT_ROOT}/dist%{REQUEST_URI} -f
+RewriteRule ^(.+)$ dist/$1 [L]
+
+# All remaining URLs, including / and React routes, use the app entry point.
+RewriteRule ^ index.php [QSA,L]

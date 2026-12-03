@@ -265,7 +265,8 @@ export function useMessengerSocket({
   useEffect(() => {
     let cancelled = false;
     const params = new URLSearchParams(window.location.search);
-    const forcePoll = params.get('transport') === 'poll';
+    // PHP backend uses the MySQL-backed HTTP long-poll transport; no Node WebSocket server is present.
+    const forcePoll = true;
 
     if (!params.has('user')) {
       fetch('/api/auth/session')
@@ -296,6 +297,17 @@ export function useMessengerSocket({
     async function startHttpPolling() {
       if (cancelled || pollingActiveRef.current) return;
       pollingActiveRef.current = true;
+      // Prime the cursor before polling so a page reload does not replay the full event history.
+      try {
+        const initial = await fetch('/api/snapshot');
+        if (initial.ok) {
+          const state = (await initial.json()) as MessengerSnapshot & { realtimeSeq?: number };
+          if (typeof state.realtimeSeq === 'number') pollSeqRef.current = state.realtimeSeq;
+        }
+      } catch {
+        // The normal polling retry below will recover if the snapshot request failed.
+      }
+      if (cancelled) return;
       setConnected(true);
 
       while (!cancelled && pollingActiveRef.current) {
