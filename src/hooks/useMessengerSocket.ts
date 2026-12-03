@@ -297,6 +297,17 @@ export function useMessengerSocket({
     async function startHttpPolling() {
       if (cancelled || pollingActiveRef.current) return;
       pollingActiveRef.current = true;
+      // Prime the cursor before polling so a page reload does not replay the full event history.
+      try {
+        const initial = await fetch('/api/snapshot');
+        if (initial.ok) {
+          const state = (await initial.json()) as MessengerSnapshot & { realtimeSeq?: number };
+          if (typeof state.realtimeSeq === 'number') pollSeqRef.current = state.realtimeSeq;
+        }
+      } catch {
+        // The normal polling retry below will recover if the snapshot request failed.
+      }
+      if (cancelled) return;
       setConnected(true);
 
       while (!cancelled && pollingActiveRef.current) {
