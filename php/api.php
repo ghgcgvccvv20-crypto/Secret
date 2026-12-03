@@ -122,9 +122,9 @@ function handle_event(string $uid,array $e): void {
 }
 function send_code_email(string $to,string $code): bool {
     $cfg=require __DIR__.'/config.php';$s=$cfg['smtp']??[];
-    if(empty($s['host'])||empty($s['username'])||empty($s['password'])||empty($s['from']))return false;
+    if(empty($s['host'])||empty($s['username'])||empty($s['password']))return false;
     if(!class_exists(\PHPMailer\PHPMailer\PHPMailer::class))throw new RuntimeException('Установите PHPMailer командой composer install.');
-    $mail=new \PHPMailer\PHPMailer\PHPMailer(true);$mail->isSMTP();$mail->Host=$s['host'];$mail->Port=(int)($s['port']??465);$mail->SMTPAuth=true;$mail->Username=$s['username'];$mail->Password=$s['password'];$mail->SMTPSecure=!empty($s['secure'])?\PHPMailer\PHPMailer\PHPMailer::ENCRYPTION_SMTPS:\PHPMailer\PHPMailer\PHPMailer::ENCRYPTION_STARTTLS;$mail->CharSet='UTF-8';$mail->setFrom($s['from'],$s['from_name']??'Телегра');$mail->addAddress($to);$mail->Subject='Код подтверждения Телегра: '.$code;$mail->Body='Ваш одноразовый код для входа в Телегра: '.$code."\nКод действует 10 минут. Никому не сообщайте его.";$mail->send();return true;
+    $mail=new \PHPMailer\PHPMailer\PHPMailer(true);$mail->isSMTP();$mail->Host=$s['host'];$mail->Port=(int)($s['port']??465);$mail->SMTPAuth=true;$mail->Username=$s['username'];$mail->Password=$s['password'];$mail->SMTPSecure=!empty($s['secure'])?\PHPMailer\PHPMailer\PHPMailer::ENCRYPTION_SMTPS:\PHPMailer\PHPMailer\PHPMailer::ENCRYPTION_STARTTLS;$mail->CharSet='UTF-8';$mail->setFrom($s['from']??$s['username'],$s['from_name']??'Телегра');$mail->addAddress($to);$mail->Subject='Код подтверждения Телегра: '.$code;$mail->Body='Ваш одноразовый код для входа в Телегра: '.$code."\nКод действует 10 минут. Никому не сообщайте его.";$mail->send();return true;
 }
 try {
     $path=path_info();$method=method();$b=body();
