@@ -157,7 +157,18 @@ try {
     if($path==='/api/privacy'&&$method==='PUT'){require_origin();$uid=user_id_from_request($b);if(!$uid||!($u=find_user($uid)))reply(['error'=>'Пользователь не найден'],401);$p=$b['privacy']??[];$allowed=['everyone','contacts','nobody'];foreach(['lastSeen','avatar','calls'] as $k)if(!in_array($p[$k]??'', $allowed,true))reply(['error'=>'Некорректные настройки приватности'],400);
         $pass=$b['newPasscode']??'__unchanged__';if($pass==='__unchanged__')$sql='UPDATE users SET privacy_last_seen=?,privacy_avatar=?,privacy_calls=? WHERE id=?';else{$ph=$pass?password_hash((string)$pass,PASSWORD_DEFAULT):null;$sql='UPDATE users SET privacy_last_seen=?,privacy_avatar=?,privacy_calls=?,passcode_hash=? WHERE id=?';}
         $args=[$p['lastSeen'],$p['avatar'],$p['calls']];if($pass!=='__unchanged__')$args[]=$ph;$args[]=$uid;db()->prepare($sql)->execute($args);$u=find_user($uid);emit_event(['type'=>'user:updated','user'=>$u]);reply(['ok'=>true,'user'=>$u]);}
-    if($path==='/api/privacy/verify-passcode'&&$method==='POST'){$uid=(string)($b['userId']??'');$s=db()->prepare('SELECT passcode_hash FROM users WHERE id=?');$s->execute([$uid]);$r=$s->fetch();$ok=!$r||!$r['passcode_hash']||password_verify((string)($b['passcode']??''),$r['passcode_hash']);reply($ok?['ok'=>true]:['ok'=>false,'error'=>'Неверный код-пароль'],$ok?200:403);}
+    if($path==='/api/privacy/verify-passcode'&&$method==='POST'){
+        $uid=(string)($b['userId']??'');$passcode=(string)($b['passcode']??'');
+        $s=db()->prepare('SELECT passcode_hash FROM users WHERE id=?');$s->execute([$uid]);$r=$s->fetch();
+        $stored=$r['passcode_hash']??null;$ok=!$stored||password_verify($passcode,$stored);
+        if(!$ok && str_contains($stored,':')){
+            [$salt,$expected]=explode(':',$stored,2);
+            try{$actual=bin2hex(\\Cast\\Crypto\\Scrypt\\Scrypt::calc($passcode,$salt,16384,8,1,32));$ok=hash_equals($expected,$actual);
+                if($ok)db()->prepare('UPDATE users SET passcode_hash=? WHERE id=?')->execute([password_hash($passcode,PASSWORD_DEFAULT),$uid]);
+            }catch(Throwable $e){error_log('[Telegra] Legacy scrypt verification failed: '.$e->getMessage());}
+        }
+        reply($ok?['ok'=>true]:['ok'=>false,'error'=>'Неверный код-пароль'],$ok?200:403);
+    }
     if($path==='/api/realtime/event'&&$method==='POST'){require_origin();$uid=user_id_from_request($b);if(!$uid||!find_user($uid))reply(['error'=>'Пользователь не найден'],401);touch_presence($uid);handle_event($uid,$b['event']??[]);reply(['ok'=>true]);}
     if($path==='/api/realtime/poll'&&$method==='GET'){
         $uid=user_id_from_request();if(!$uid||!find_user($uid))reply(['seq'=>0,'events'=>[]]);$since=max(0,(int)($_GET['since']??0));$start=microtime(true);
