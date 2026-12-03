@@ -13,11 +13,11 @@ This branch keeps the React/TypeScript frontend and replaces the Node/Express se
 ## Installation
 
 1. Create a MySQL database and user with utf8mb4_unicode_ci collation.
-2. Copy php/config.example.php to php/config.local.php and fill in database credentials, SMTP and optional Gemini key. Never commit the local config.
+2. Copy php/config.example.php to php/config.local.php and fill in database credentials, SMTP and optional Gemini key. The PHP runtime loads this file through php/config.php. Never commit config.local.php.
 3. Run composer install --no-dev --optimize-autoloader.
 4. Run php php/install.php from the repository root. This creates the MySQL schema and inserts demo data only when users is empty.
 5. Build the unchanged React frontend: npm ci && npm run build.
-6. Point the domain document root to this repository root. Ensure storage/uploads is writable by PHP and not directly web-accessible.
+6. Point the domain document root to this repository root (the folder containing index.php and .htaccess). Upload the complete repository contents, including the built dist/ folder. Ensure storage/uploads is writable by PHP and not directly web-accessible. On shared hosting, use the PHP website mode; DEFAULT_APP_PORT and Node.js application variables are not used by this PHP/Apache deployment.
 7. Confirm /api/health returns ok=true and db=mysql.
 
 ## Compatibility notes
