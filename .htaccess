@@ -2,6 +2,11 @@ DirectoryIndex index.php
 Options -Indexes
 RewriteEngine On
 
+# Never expose PHP configuration/source files or private uploads directly.
+RewriteRule ^php/(?!api\.php$) - [F,L]
+RewriteRule ^storage(?:/|$) - [F,L]
+RewriteRule ^vendor(?:/|$) - [F,L]
+
 # Serve built Vite assets and real files directly.
 RewriteCond %{REQUEST_FILENAME} -f [OR]
 RewriteCond %{REQUEST_FILENAME} -d
