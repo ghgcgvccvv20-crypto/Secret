@@ -35,4 +35,4 @@ This branch keeps the React/TypeScript frontend and replaces the Node/Express se
 Test health, request-code and verify-code, logout/session, snapshot, search, privacy/passcode, upload/download, sending/editing/deleting messages, reactions, polls, chat creation, presence, and call signaling from two browser sessions. Test on the actual hosting account because SMTP, PHP limits, long polling, and rewrite behavior depend on its configuration.
 
 
-For uploads, set PHP post_max_size to at least 32M and memory_limit to a suitable value. If your hosting panel allows per-directory PHP settings, apply them for this document root. Existing Node-generated dist files are build artifacts and are not committed; build them before deployment.
+For uploads, set PHP post_max_size to at least 32M and memory_limit to a suitable value. If your hosting panel allows per-directory PHP settings, apply them for this document root. Existing Node-generated dist files are build artifacts and are not committed; build them before deployment. Legacy Node scrypt passcodes are verified during the first passcode check and upgraded to PHP password_hash automatically.
