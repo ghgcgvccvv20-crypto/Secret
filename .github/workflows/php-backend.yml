@@ -1,0 +1,27 @@
+name: PHP backend and frontend checks
+on:
+  push:
+    branches: [php-mysql-rewrite]
+  pull_request:
+    branches: [main]
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.2'
+          extensions: pdo_mysql, mbstring
+          tools: composer
+      - name: PHP syntax
+        run: find php -name '*.php' -print0 | xargs -0 -n1 php -l
+      - name: Install PHP dependencies
+        run: composer install --no-interaction --no-progress
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install frontend dependencies
+        run: npm install
+      - name: Build React frontend
+        run: npm run build
