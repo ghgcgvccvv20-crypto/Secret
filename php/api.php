@@ -163,7 +163,7 @@ try {
         $stored=$r['passcode_hash']??null;$ok=!$stored||password_verify($passcode,$stored);
         if(!$ok && str_contains($stored,':')){
             [$salt,$expected]=explode(':',$stored,2);
-            try{$actual=bin2hex(\\Cast\\Crypto\\Scrypt\\Scrypt::calc($passcode,$salt,16384,8,1,32));$ok=hash_equals($expected,$actual);
+            try{$actual=bin2hex(\Cast\Crypto\Scrypt\Scrypt::calc($passcode,$salt,16384,8,1,32));$ok=hash_equals($expected,$actual);
                 if($ok)db()->prepare('UPDATE users SET passcode_hash=? WHERE id=?')->execute([password_hash($passcode,PASSWORD_DEFAULT),$uid]);
             }catch(Throwable $e){error_log('[Telegra] Legacy scrypt verification failed: '.$e->getMessage());}
         }
