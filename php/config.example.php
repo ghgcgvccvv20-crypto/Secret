@@ -5,7 +5,8 @@ declare(strict_types=1);
  */
 return [
     'db' => [
-        'host' => '127.0.0.1',
+        'host' => 'localhost',
+        'socket' => '', // Optional MySQL Unix socket path, e.g. /tmp/mysql.sock
         'port' => 3306,
         'database' => 'YOUR_DATABASE',
         'username' => 'YOUR_USERNAME',
