@@ -1,3 +1,14 @@
-PassengerEnabled on
-PassengerStartupFile app.cjs
-PassengerStickySessions on
+DirectoryIndex index.php
+Options -Indexes
+RewriteEngine On
+
+# Serve built Vite assets and real files directly.
+RewriteCond %{REQUEST_FILENAME} -f [OR]
+RewriteCond %{REQUEST_FILENAME} -d
+RewriteRule ^ - [L]
+
+# PHP handles the complete /api/* contract.
+RewriteRule ^api(?:/.*)?$ php/api.php [QSA,L]
+
+# React client-side routes.
+RewriteRule ^ index.php [QSA,L]
