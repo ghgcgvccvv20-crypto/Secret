@@ -7,6 +7,19 @@ on:
 jobs:
   checks:
     runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: root
+          MYSQL_DATABASE: telegra
+          MYSQL_USER: telegra
+          MYSQL_PASSWORD: telegra
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -uroot -proot"
+          --health-interval=10s --health-timeout=5s --health-retries=10
     steps:
       - uses: actions/checkout@v4
       - uses: shivammathur/setup-php@v2
@@ -20,6 +33,19 @@ jobs:
         run: php php/tests/scrypt_test.php
       - name: Install PHP dependencies
         run: composer install --no-interaction --no-progress
+      - name: Configure and test MySQL backend
+        run: |
+          cat > php/config.local.php <<'PHP'
+          <?php
+          return [
+            'db' => ['host'=>'127.0.0.1','port'=>3306,'database'=>'telegra','username'=>'telegra','password'=>'telegra','charset'=>'utf8mb4'],
+            'app' => ['session_days'=>30,'upload_dir'=>dirname(__DIR__).'/storage/uploads','max_upload_bytes'=>26214400,'allow_demo_user_switch'=>true],
+            'smtp' => [],
+            'gemini_api_key' => '',
+          ];
+          PHP
+          php php/install.php
+          php php/tests/mysql_smoke.php
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
