@@ -87,7 +87,9 @@ function handle_event(string $uid,array $e): void {
             $c=find_chat($chatId);if(!$c)return;$c['unreadBy'][$uid]=0;save_chat($c);emit_event(['type'=>'chat:updated','chat'=>$c]);
             $s=db()->prepare('SELECT * FROM messages WHERE chat_id=? ORDER BY created_at');$s->execute([$chatId]);
             foreach($s->fetchAll() as $r){$m=message_row($r);if(!in_array($uid,$m['readBy'],true)){$m['readBy'][]=$uid;save_message($m);emit_event(['type'=>'message:updated','chatId'=>$chatId,'message'=>$m]);}}break;
-        case 'chat:typing': emit_event(['type'=>'typing:update','chatId'=>$chatId,'userIds'=>[]]);break;
+        case 'chat:typing':
+            if(!empty($e['isTyping'])) db()->prepare('INSERT INTO typing_state(chat_id,user_id,updated_at) VALUES(?,?,?) ON DUPLICATE KEY UPDATE updated_at=VALUES(updated_at)')->execute([$chatId,$uid,now_ms()]); else db()->prepare('DELETE FROM typing_state WHERE chat_id=? AND user_id=?')->execute([$chatId,$uid]);
+            $s=db()->prepare('SELECT user_id FROM typing_state WHERE chat_id=? AND updated_at>=?');$s->execute([$chatId,now_ms()-15000]);emit_event(['type'=>'typing:update','chatId'=>$chatId,'userIds'=>array_column($s->fetchAll(),'user_id')]);break;
         case 'chat:pin_message':
             $c=find_chat($chatId);if($c){if(!empty($e['messageId']))$c['pinnedMessageId']=$e['messageId'];else unset($c['pinnedMessageId']);update_chat($c);}break;
         case 'chat:toggle_pin':
