@@ -7,8 +7,7 @@
     "ext-pdo": "*",
     "ext-pdo_mysql": "*",
     "phpmailer/phpmailer": "^6.10",
-    "ext-mbstring": "*",
-    "cast/scrypt": "^0.1"
+    "ext-mbstring": "*"
   },
   "config": {
     "optimize-autoloader": true,
