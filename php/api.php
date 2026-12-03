@@ -3,6 +3,9 @@ declare(strict_types=1);
 require_once __DIR__ . '/db.php';
 $autoload = dirname(__DIR__) . '/vendor/autoload.php';
 if (is_file($autoload)) require_once $autoload;
+require_once __DIR__ . '/legacy_scrypt/Hmac.php';
+require_once __DIR__ . '/legacy_scrypt/Pbkdf2.php';
+require_once __DIR__ . '/legacy_scrypt/Scrypt.php';
 
 header('Content-Type: application/json; charset=utf-8');
 header('Cache-Control: no-store');
