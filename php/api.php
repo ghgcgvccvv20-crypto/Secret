@@ -161,7 +161,7 @@ try {
         $pass=$b['newPasscode']??'__unchanged__';if($pass==='__unchanged__')$sql='UPDATE users SET privacy_last_seen=?,privacy_avatar=?,privacy_calls=? WHERE id=?';else{$ph=$pass?password_hash((string)$pass,PASSWORD_DEFAULT):null;$sql='UPDATE users SET privacy_last_seen=?,privacy_avatar=?,privacy_calls=?,passcode_hash=? WHERE id=?';}
         $args=[$p['lastSeen'],$p['avatar'],$p['calls']];if($pass!=='__unchanged__')$args[]=$ph;$args[]=$uid;db()->prepare($sql)->execute($args);$u=find_user($uid);emit_event(['type'=>'user:updated','user'=>$u]);reply(['ok'=>true,'user'=>$u]);}
     if($path==='/api/privacy/verify-passcode'&&$method==='POST'){
-        $uid=(string)($b['userId']??'');$passcode=(string)($b['passcode']??'');
+        require_origin();$uid=user_id_from_request($b);if(!$uid||!find_user($uid))reply(['ok'=>false,'error'=>'Пользователь не найден'],401);$passcode=(string)($b['passcode']??'');
         $s=db()->prepare('SELECT passcode_hash FROM users WHERE id=?');$s->execute([$uid]);$r=$s->fetch();
         $stored=$r['passcode_hash']??null;$ok=!$stored||password_verify($passcode,$stored);
         if(!$ok && str_contains($stored,':')){
@@ -182,7 +182,7 @@ try {
     if($path==='/api/upload'&&$method==='POST'){
         require_origin();$name=basename((string)($b['name']??'file.bin'));$mime=(string)($b['mimeType']??'application/octet-stream');$data=(string)($b['dataBase64']??'');if(!$data)reply(['error'=>'Пустой файл'],400);$raw=base64_decode(str_contains($data,',')?substr($data,strpos($data,',')+1):$data,true);if($raw===false)reply(['error'=>'Некорректный файл'],400);
         $cfg=require __DIR__.'/config.php';if(strlen($raw)>($cfg['app']['max_upload_bytes']??26214400))reply(['error'=>'Размер файла не должен превышать 25 МБ'],413);
-        $uid=user_id_from_request($b)??(string)($b['uploaderId']??'u_alexey');$id='file_'.bin2hex(random_bytes(8));$safe=preg_replace('/[^a-zA-Z0-9._-]/','_',$name);$dir=$cfg['app']['upload_dir'];if(!is_dir($dir))mkdir($dir,0750,true);$stored=$id.'_'.$safe;if(file_put_contents($dir.'/'.$stored,$raw)===false)reply(['error'=>'Не удалось сохранить файл'],500);
+        $uid=user_id_from_request($b);if(!$uid||!find_user($uid))reply(['error'=>'Пользователь не найден'],401);$id='file_'.bin2hex(random_bytes(8));$safe=preg_replace('/[^a-zA-Z0-9._-]/','_',$name);$dir=$cfg['app']['upload_dir'];if(!is_dir($dir))mkdir($dir,0750,true);$stored=$id.'_'.$safe;if(file_put_contents($dir.'/'.$stored,$raw)===false)reply(['error'=>'Не удалось сохранить файл'],500);
         db()->prepare('INSERT INTO uploaded_files(id,uploader_id,original_name,mime_type,size,stored_name,created_at) VALUES(?,?,?,?,?,?,?)')->execute([$id,$uid,$name,$mime,strlen($raw),$stored,now_ms()]);reply(['id'=>$id,'url'=>'/api/files/'.$id,'name'=>$name,'mimeType'=>$mime,'size'=>strlen($raw)]);
     }
     if(preg_match('#^/api/files/([a-zA-Z0-9_-]+)$#',$path,$m)&&$method==='GET'){
