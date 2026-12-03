@@ -16,7 +16,9 @@ jobs:
           tools: composer
       - name: PHP syntax
         run: find php -name '*.php' -print0 | xargs -0 -n1 php -l
-      - name: Test legacy scrypt compatibility\n        run: php php/tests/scrypt_test.php\n      - name: Install PHP dependencies
+      - name: Test legacy scrypt compatibility
+        run: php php/tests/scrypt_test.php
+      - name: Install PHP dependencies
         run: composer install --no-interaction --no-progress
       - uses: actions/setup-node@v4
         with:
