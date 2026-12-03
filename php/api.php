@@ -19,13 +19,13 @@ function require_origin(): void { if(!origin_ok()) reply(['error'=>'Недопу
 function user_id_from_request(array $b=[]): ?string {
     $u=token_user(); if($u)return $u['id'];
     $cfg=require __DIR__.'/config.php';
-    return !empty($cfg['app']['allow_demo_user_switch']) ? (string)($b['userId']??$_GET['userId']??'u_alexey') : null;
+    return !empty($cfg['app']['allow_demo_user_switch']) ? (string)($b['userId']??$b['uploaderId']??$_GET['userId']??'u_alexey') : null;
 }
 function emit_event(array $event,?string $target=null): void {
     $s=db()->prepare('INSERT INTO realtime_events(target_user_id,event_json,created_at) VALUES(?,?,?)');
     $s->execute([$target,json_out($event),now_ms()]);
 }
-function online_ids(): array {
+function touch_presence(string $uid): void {\n    $s=db()->prepare('SELECT last_ping FROM user_presence WHERE user_id=?');$s->execute([$uid]);$old=$s->fetchColumn();\n    db()->prepare('INSERT INTO user_presence(user_id,last_ping) VALUES(?,?) ON DUPLICATE KEY UPDATE last_ping=VALUES(last_ping)')->execute([$uid,now_ms()]);\n    if(!$old || (int)$old < now_ms()-45000) emit_event(['type'=>'presence:update','onlineUserIds'=>online_ids()]);\n}\nfunction online_ids(): array {
     $cut=now_ms()-45000; $s=db()->prepare('SELECT user_id FROM user_presence WHERE last_ping>=?');$s->execute([$cut]);
     return array_values(array_unique(array_merge(['u_maria'],array_column($s->fetchAll(),'user_id'))));
 }
@@ -148,10 +148,10 @@ try {
         $pass=$b['newPasscode']??'__unchanged__';if($pass==='__unchanged__')$sql='UPDATE users SET privacy_last_seen=?,privacy_avatar=?,privacy_calls=? WHERE id=?';else{$ph=$pass?password_hash((string)$pass,PASSWORD_DEFAULT):null;$sql='UPDATE users SET privacy_last_seen=?,privacy_avatar=?,privacy_calls=?,passcode_hash=? WHERE id=?';}
         $args=[$p['lastSeen'],$p['avatar'],$p['calls']];if($pass!=='__unchanged__')$args[]=$ph;$args[]=$uid;db()->prepare($sql)->execute($args);$u=find_user($uid);emit_event(['type'=>'user:updated','user'=>$u]);reply(['ok'=>true,'user'=>$u]);}
     if($path==='/api/privacy/verify-passcode'&&$method==='POST'){$uid=(string)($b['userId']??'');$s=db()->prepare('SELECT passcode_hash FROM users WHERE id=?');$s->execute([$uid]);$r=$s->fetch();$ok=!$r||!$r['passcode_hash']||password_verify((string)($b['passcode']??''),$r['passcode_hash']);reply($ok?['ok'=>true]:['ok'=>false,'error'=>'Неверный код-пароль'],$ok?200:403);}
-    if($path==='/api/realtime/event'&&$method==='POST'){require_origin();$uid=user_id_from_request($b);if(!$uid||!find_user($uid))reply(['error'=>'Пользователь не найден'],401);db()->prepare('INSERT INTO user_presence(user_id,last_ping) VALUES(?,?) ON DUPLICATE KEY UPDATE last_ping=VALUES(last_ping)')->execute([$uid,now_ms()]);handle_event($uid,$b['event']??[]);reply(['ok'=>true]);}
+    if($path==='/api/realtime/event'&&$method==='POST'){require_origin();$uid=user_id_from_request($b);if(!$uid||!find_user($uid))reply(['error'=>'Пользователь не найден'],401);touch_presence($uid);handle_event($uid,$b['event']??[]);reply(['ok'=>true]);}
     if($path==='/api/realtime/poll'&&$method==='GET'){
         $uid=user_id_from_request();if(!$uid||!find_user($uid))reply(['seq'=>0,'events'=>[]]);$since=max(0,(int)($_GET['since']??0));$start=microtime(true);
-        db()->prepare('INSERT INTO user_presence(user_id,last_ping) VALUES(?,?) ON DUPLICATE KEY UPDATE last_ping=VALUES(last_ping)')->execute([$uid,now_ms()]);
+        touch_presence($uid);
         do{$s=db()->prepare('SELECT seq,event_json FROM realtime_events WHERE seq>? AND (target_user_id IS NULL OR target_user_id=?) ORDER BY seq ASC LIMIT 250');$s->execute([$since,$uid]);$rows=$s->fetchAll();if($rows){$events=array_map(fn($r)=>json_decode($r['event_json'],true),$rows);reply(['seq'=>(int)end($rows)['seq'],'events'=>$events]);}usleep(350000); }while(microtime(true)-$start<18);
         reply(['seq'=>$since,'events'=>[]]);
     }
