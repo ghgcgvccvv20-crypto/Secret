@@ -1,7 +1,7 @@
 <?php
 declare(strict_types=1);
 /**
- * Copy to config.php and fill in the values. Keep config.php out of Git.
+ * Copy to config.local.php and fill in the values. Keep config.local.php out of Git.
  */
 return [
     'db' => [
