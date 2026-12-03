@@ -9,7 +9,9 @@ function db(): PDO {
     if (empty($d['database']) || empty($d['username'])) {
         throw new RuntimeException('MySQL is not configured. Copy php/config.example.php to php/config.php.');
     }
-    $dsn = sprintf('mysql:host=%s;port=%d;dbname=%s;charset=%s', $d['host'], $d['port'], $d['database'], $d['charset'] ?? 'utf8mb4');
+    $dsn = !empty($d['socket'])
+        ? sprintf('mysql:unix_socket=%s;dbname=%s;charset=%s', $d['socket'], $d['database'], $d['charset'] ?? 'utf8mb4')
+        : sprintf('mysql:host=%s;port=%d;dbname=%s;charset=%s', $d['host'], $d['port'], $d['database'], $d['charset'] ?? 'utf8mb4');
     $pdo = new PDO($dsn, $d['username'], $d['password'] ?? '', [
         PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
         PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
