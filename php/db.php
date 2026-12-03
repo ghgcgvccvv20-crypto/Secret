@@ -7,7 +7,7 @@ function db(): PDO {
     $cfg = require __DIR__ . '/config.php';
     $d = $cfg['db'];
     if (empty($d['database']) || empty($d['username'])) {
-        throw new RuntimeException('MySQL is not configured. Copy php/config.example.php to php/config.php.');
+        throw new RuntimeException('MySQL is not configured. Copy php/config.example.php to php/config.local.php.');
     }
     $dsn = !empty($d['socket'])
         ? sprintf('mysql:unix_socket=%s;dbname=%s;charset=%s', $d['socket'], $d['database'], $d['charset'] ?? 'utf8mb4')
