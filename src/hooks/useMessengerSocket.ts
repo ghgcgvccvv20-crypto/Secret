@@ -265,7 +265,8 @@ export function useMessengerSocket({
   useEffect(() => {
     let cancelled = false;
     const params = new URLSearchParams(window.location.search);
-    // PHP backend uses the MySQL-backed HTTP long-poll transport; no Node WebSocket server is present.\n    const forcePoll = true;
+    // PHP backend uses the MySQL-backed HTTP long-poll transport; no Node WebSocket server is present.
+    const forcePoll = true;
 
     if (!params.has('user')) {
       fetch('/api/auth/session')
