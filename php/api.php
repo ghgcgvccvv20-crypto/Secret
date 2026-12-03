@@ -126,7 +126,7 @@ function send_code_email(string $to,string $code): bool {
 try {
     $path=path_info();$method=method();$b=body();
     if($path==='/api/health'&&$method==='GET'){db()->query('SELECT 1');$cfg=require __DIR__.'/config.php';reply(['ok'=>true,'db'=>'mysql','smtpConfigured'=>!empty($cfg['smtp']['host'])&&!empty($cfg['smtp']['username'])&&!empty($cfg['smtp']['password']),'onlineUsers'=>count(online_ids())]);}
-    if($path==='/api/snapshot'&&$method==='GET')reply(snapshot(online_ids()));
+    if($path==='/api/snapshot'&&$method==='GET'){$snap=snapshot(online_ids());$snap['realtimeSeq']=(int)db()->query('SELECT COALESCE(MAX(seq),0) FROM realtime_events')->fetchColumn();reply($snap);}
     if($path==='/api/auth/session'&&$method==='GET'){$u=token_user();reply(['authenticated'=>(bool)$u,'user'=>$u]);}
     if($path==='/api/auth/request-code'&&$method==='POST'){
         require_origin();$email=strtolower(trim((string)($b['email']??'')));if(!filter_var($email,FILTER_VALIDATE_EMAIL))reply(['error'=>'Введите корректный адрес электронной почты'],400);
