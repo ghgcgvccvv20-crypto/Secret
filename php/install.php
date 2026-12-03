@@ -2,7 +2,7 @@
 declare(strict_types=1);
 require_once __DIR__.'/db.php';
 $schema=file_get_contents(__DIR__.'/schema.sql');
-foreach(array_filter(array_map('trim',preg_split('/;\\s*(?:\\r?\\n|$)/',$schema))) as $statement) db()->exec($statement);
+foreach(array_filter(array_map('trim',preg_split('/;\\s*(?:\\r?\n|$)/',$schema))) as $statement) db()->exec($statement);
 db()->exec("CREATE TABLE IF NOT EXISTS typing_state (chat_id VARCHAR(128) NOT NULL,user_id VARCHAR(128) NOT NULL,updated_at BIGINT NOT NULL,PRIMARY KEY(chat_id,user_id),INDEX idx_typing_updated(updated_at)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci");
 $count=(int)db()->query('SELECT COUNT(*) FROM users')->fetchColumn();
 if($count===0){
@@ -24,7 +24,7 @@ if($count===0){
  ];
  $s=db()->prepare('INSERT INTO chats(id,type,title,username,description,avatar_url,accent_color,verified,is_encrypted,subscriber_count,pinned_message_id,member_ids_json,pinned_by_json,muted_by_json,unread_by_json,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)'); foreach($chats as $c)$s->execute([...array_slice($c,0,11),json_out($c[11]),json_out($c[12]),json_out($c[13]),json_out($c[14]),$now]);
  $messages=[
- ['msg_s1','chat_saved','u_alexey',"Чеклист перед презентацией:\\n1. Проверить адаптивность сетки на 390px\\n2. Сверить контраст тёмной темы\\n3. Подготовить ссылки на макеты",$now-93600000,null,null,null,[],null,null,['u_alexey']],
+ ['msg_s1','chat_saved','u_alexey',"Чеклист перед презентацией:\n1. Проверить адаптивность сетки на 390px\n2. Сверить контраст тёмной темы\n3. Подготовить ссылки на макеты",$now-93600000,null,null,null,[],null,null,['u_alexey']],
  ['msg_m1','chat_maria','u_maria','Алексей, доброе утро! Отправила финальные визуализации павильона в Карелии.',$now-97200000,null,null,null,[['emoji'=>'👍','userIds'=>['u_alexey']]],null,null,['u_alexey','u_maria']],
  ['msg_m2','chat_maria','u_alexey','Получил, сейчас посмотрю на большом экране. Как вам свет на рассвете получился?',$now-90000000,null,null,'msg_m1',[],null,null,['u_alexey','u_maria']],
  ['msg_m3','chat_maria','u_maria','Собрали утренний рендер с мягким туманом — заказчику очень понравилась терраса.',$now-10800000,null,null,null,[],null,null,['u_alexey','u_maria']],
@@ -35,5 +35,5 @@ if($count===0){
  ['msg_e1','chat_elena','u_elena','Спасибо за обновлённые иконки папок, выглядят очень чисто!',$now-172800000,null,null,null,[['emoji'=>'👍','userIds'=>['u_alexey']]],null,null,['u_alexey','u_elena']]
  ];
  $s=db()->prepare('INSERT INTO messages(id,chat_id,sender_id,text,created_at,edited_at,reply_to_id,forwarded_from_name,reactions_json,attachments_json,poll_json,read_by_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)'); foreach($messages as $m)$s->execute([$m[0],$m[1],$m[2],$m[3],$m[4],$m[5],$m[6],$m[7],json_out($m[8]),$m[9]===null?null:json_out($m[9]),$m[10]===null?null:json_out($m[10]),json_out($m[11])]);
- echo "MySQL schema installed and demo data seeded.\\n";
-}else echo "MySQL schema installed. Existing users detected; seed data was not inserted.\\n";
+ echo "MySQL schema installed and demo data seeded.\n";
+}else echo "MySQL schema installed. Existing users detected; seed data was not inserted.\n";
