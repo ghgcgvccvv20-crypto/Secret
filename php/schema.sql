@@ -44,3 +44,8 @@ CREATE TABLE IF NOT EXISTS user_presence (
  user_id VARCHAR(128) PRIMARY KEY, last_ping BIGINT NOT NULL,
  INDEX idx_presence_ping(last_ping)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS typing_state (
+ chat_id VARCHAR(128) NOT NULL, user_id VARCHAR(128) NOT NULL, updated_at BIGINT NOT NULL,
+ PRIMARY KEY(chat_id,user_id), INDEX idx_typing_updated(updated_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
